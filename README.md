@@ -65,11 +65,12 @@ is written. [src/paths.ts](src/paths.ts) holds the one function that decides a t
 only place the two-destination layout is expressed.
 
 A staging directory counts as a **draft** only if it holds something an agent wrote: `index.json` alone does not,
-because that file is derived and `intentic-docs check --write` regenerates it for whichever tree it is pointed at,
-staged by default. One flagless run after editing a published README used to leave an index there, and the area
+because that file is derived and `intentic-docs check --write` regenerates it for whichever tree it is pointed at.
+When staging was its default, one flagless run after editing a published README left an index there, and the area
 then opened on a draft with no map and no pages while the repository's real documents sat behind the toggle. The
-rule is `holdsDraft` in [src/paths.ts](src/paths.ts); the tool now also refuses to create a staging tree that is
-not already there.
+rule is `holdsDraft` in [src/paths.ts](src/paths.ts); the tool now defaults to the published tree everywhere but a
+generation run's own conversation (its `INTENTIC_TURN_OWNER` carries the run prefix), and refuses to create a
+staging tree that is not already there.
 
 ## Generation is map-first
 
@@ -211,15 +212,16 @@ patching your own key never disturbs another view's.
 
 ## Gotchas
 
-- `--repo` is a path under `--root`, and `--root` defaults to the workspace rather than the caller's directory, so
-  the two ways of getting it wrong are an absolute path and `.`. The first is refused outright. The second is a
-  valid spelling of the workspace itself, which documents nothing: it answered about the wrong tree, left the
+- `--repo` used to be only a tail under `--root`, which defaults to the workspace rather than the caller's directory,
+  so `.` spelled the workspace itself and documented nothing: it answered about the wrong tree, left the
   repository's index unrefreshed and dropped an all-empty one at the top of the workspace, thirteen times before
-  anyone traced it. `check --write` now refuses any index with no packages, no pages and no orphans, which is the
-  same nothing a single-package repository produces and is never worth a file either way.
-- `bin/intentic-docs` duplicates three path constants from `src/paths.ts`: it is plain ESM executed directly by
-  the agent's shell, so it cannot import TypeScript. `paths.test.ts` pins them together so the duplication cannot
-  drift; `README_TAIL` matters most, since the tool decides what is documented by looking for that filename and
+  anyone traced it. Now an omitted `--repo` is the repository the caller stands in, and `.`, a relative path or an
+  absolute one names the repository holding that directory (`resolveRepo`); a bare name is still a tail under the
+  root. `check --write` still refuses any index with no packages, no pages and no orphans, which is the same nothing
+  a single-package repository produces and is never worth a file either way.
+- `bin/intentic-docs` duplicates three path constants and the run conversation prefix from `src/paths.ts`: it is
+  plain ESM executed directly by the agent's shell, so it cannot import TypeScript. `paths.test.ts` pins them
+  together so the duplication cannot drift; `README_TAIL` matters most, since the tool decides what is documented by looking for that filename and
   the browser reads the page back from it.
 - The `directory` surface activates for **every** repo, because `detect()` is synchronous over the public facts and
   cannot read a file. The honest refinement is a `docs` fact on `RepoFacts`, one line beside `userStories` in the

@@ -3,13 +3,16 @@
 
 import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, statSync, writeFileSync } from "node:fs";
-import { isAbsolute, join, relative } from "node:path";
+import { isAbsolute, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 
 // Mirrored from src/paths.ts — see the header, and paths.test.ts which pins them together.
 export const DOCS_DIR = "docs/architecture";
 export const STAGING_ROOT = ".intentic/config/docs";
 export const README_TAIL = "README.md";
+// Every conversation a generation run starts carries this prefix in its id (paths.ts ANY_RUN_PREFIX), and its shell
+// names that conversation in INTENTIC_TURN_OWNER: how the tool knows it is writing a draft rather than editing the repo.
+export const RUN_CONVERSATION_PREFIX = "dg-";
 
 const MANIFESTS = ["package.json", "Cargo.toml", "pyproject.toml", "go.mod"];
 const SKIP_DIRS = new Set(["node_modules", ".git", "dist", "build", "target", ".cache", ".next", "coverage", "vendor", "__pycache__"]);
@@ -457,41 +460,105 @@ const checkDocs = (root, repo, from) => {
     return index;
 };
 
+// ---- which repository, which tree --------------------------------------------------------------------------------
+
+const real = (path) => {
+    try {
+        return realpathSync(path);
+    } catch {
+        return path;
+    }
+};
+
+/* The deepest repository holding `path`, as a tail under `root` ("" for the root repository), or undefined outside it. */
+export const enclosingRepo = (root, path) => {
+    const rel = relative(real(root), real(path));
+    if (rel === `..` || rel.startsWith(`..${sep}`) || isAbsolute(rel)) {
+        return undefined;
+    }
+    const segments = rel === `` ? [] : rel.split(sep);
+    for (let depth = segments.length; depth > 0; depth -= 1) {
+        const tail = segments.slice(0, depth).join(`/`);
+        if (isRepoRoot(join(root, tail))) {
+            return tail;
+        }
+    }
+    return ``;
+};
+
+const PATH_SPELLING = /^\.\.?(\/|$)/;
+
+/**
+ * The repository `--repo` means: `{ repo }`, or `{ error }`. Omitted, it is the one the caller stands in. `.`, `..`, a
+ * `./` or `../` path or an absolute one is a directory, read from where the caller stands, and names the repository
+ * holding it. Anything else is a tail under `root` (`intentic`, wherever the caller is), or failing that a directory
+ * under the caller's own. Standing outside `root`, the default is the root repository, as it always was.
+ */
+export const resolveRepo = (root, cwd, value) => {
+    if (value === undefined) {
+        return { repo: enclosingRepo(root, cwd) ?? `` };
+    }
+    if (value === ``) {
+        return { repo: `` };
+    }
+    const asPath = PATH_SPELLING.test(value) || isAbsolute(value) || (!existsSync(join(root, value)) && existsSync(resolve(cwd, value)));
+    if (asPath) {
+        const target = resolve(cwd, value);
+        const repo = enclosingRepo(root, target);
+        return repo === undefined ? { error: `--repo ${target === value ? value : `${value} (${target})`} is outside the workspace root ${root}.` } : { repo };
+    }
+    if (value.split(`/`).includes(`..`)) {
+        return { error: `--repo ${value} climbs out of the tail it names: pass a repository under ${root}, or a path from here.` };
+    }
+    return { repo: value.replace(/\/+$/, ``) };
+};
+
+/* A generation run's own agent writes the draft; anyone else editing READMEs means the repository's documents. */
+export const defaultFrom = (env) => ((env.INTENTIC_TURN_OWNER ?? ``).startsWith(RUN_CONVERSATION_PREFIX) ? `staging` : `published`);
+
 // ---- cli -----------------------------------------------------------------------------------------------------
 
 const USAGE = `intentic-docs — facts, validation and staleness for architecture documentation
 
-  intentic-docs facts     [--root DIR] [--repo DIR]
-  intentic-docs validate  [--root DIR] [--repo DIR] [--from staging|published]
-  intentic-docs check     [--root DIR] [--repo DIR] [--from staging|published] [--write]
+  intentic-docs facts     [--root DIR] [--repo REPO]
+  intentic-docs validate  [--root DIR] [--repo REPO] [--from staging|published]
+  intentic-docs check     [--root DIR] [--repo REPO] [--from staging|published] [--write]
 
   --root  workspace root (default /work)
-  --repo  repository directory relative to the root; omit for the root repo itself
-  --from  which tree to read: the staged draft you are writing, or the published one (default staging)
+  --repo  the repository: a name under the root (\`intentic\`, from anywhere), or \`.\` or a path for the one that
+          directory is in. Omitted, the repository you are standing in (the root repository outside the workspace).
+  --from  which tree to read: the repository's own documents (published), or the draft a generation run is staging.
+          Defaults to published, and to staging inside a generation run's own conversation.
   --write check only: rewrite index.json in place. Without it, the index goes to stdout.
 
 A package's page is its own README.md. Only the map (repo.json, repo.md) and the generated index.json live under
 ${DOCS_DIR}/.
 `;
 
-const main = (argv) => {
+const TREES = new Set([`staging`, `published`]);
+
+const main = (argv, { cwd = process.cwd(), env = process.env } = {}) => {
     const verb = argv[0];
-    const flag = (name, fallback) => {
+    const flag = (name) => {
         const at = argv.indexOf(`--${name}`);
-        return at === -1 || argv[at + 1] === undefined ? fallback : argv[at + 1];
+        return at === -1 ? undefined : argv[at + 1];
     };
     /* This standalone executable defaults to the workspace root. */
-    const root = flag(`root`, `/work`);
-    const repo = flag(`repo`, ``);
-    const from = flag(`from`, `staging`) === `published` ? `published` : `staging`;
-
-    /* Repository paths must be relative to the selected workspace root. */
-    if (isAbsolute(repo) || repo.split(`/`).includes(`..`)) {
-        process.stderr.write(
-            `--repo is relative to --root, so pass \`${relative(root, repo) || `.`}\` rather than \`${repo}\`.\nOmit it entirely for the root repository itself.\n`,
-        );
+    const root = flag(`root`) ?? `/work`;
+    const resolved = resolveRepo(root, cwd, flag(`repo`));
+    if (resolved.error !== undefined) {
+        process.stderr.write(`${resolved.error}\nOmit --repo for the repository you are standing in.\n`);
         return 2;
     }
+    const { repo } = resolved;
+    const asked = flag(`from`);
+    if (asked !== undefined && !TREES.has(asked)) {
+        process.stderr.write(`--from is staging or published, not \`${asked}\`.\n`);
+        return 2;
+    }
+    const from = asked ?? defaultFrom(env);
+    // Which repository and tree an inferred run read, so a default that guessed wrong is visible at once.
+    const label = `${repo === `` ? `the root repository` : repo}, ${from === `staging` ? `staged draft` : `published documents`}`;
 
     if (verb === `facts`) {
         process.stdout.write(canonical(factsOf(root, repo)));
@@ -500,10 +567,10 @@ const main = (argv) => {
     if (verb === `validate`) {
         const problems = validateDocs(root, repo, from);
         if (problems.length === 0) {
-            process.stdout.write(`documents are valid\n`);
+            process.stdout.write(`documents are valid (${label})\n`);
             return 0;
         }
-        process.stderr.write(`${problems.map((problem) => `- ${problem}`).join(`\n`)}\n`);
+        process.stderr.write(`${problems.map((problem) => `- ${problem}`).join(`\n`)}\n(${label})\n`);
         return 1;
     }
     if (verb === `check`) {
@@ -522,12 +589,9 @@ const main = (argv) => {
         }
         /* An empty discovery result is rejected instead of writing an empty index. */
         if (index.entries.length === 0 && index.undocumented.length === 0 && index.orphans.length === 0) {
-            // The directory the caller is standing in is the repository they almost certainly meant, so name it for them.
-            const here = relative(root, process.cwd()).split(`\\`).join(`/`);
-            const meant = here === `` || here.startsWith(`..`) ? `<repository>` : here;
             process.stderr.write(
                 `nothing to document at ${repoRootOf(root, repo)} — no packages, no pages, no orphans, so an index here would say nothing.\n` +
-                    `If you meant a repository inside the workspace: \`--repo\` is a path under \`--root\` (${root}), not the directory you are standing in — name it, as in \`--repo ${meant}\`.\n`,
+                    `\`--repo\` names a repository under ${root}, or with \`.\` or a path the one a directory is in; omitted, the one you stand in.\n`,
             );
             return 1;
         }
@@ -536,7 +600,7 @@ const main = (argv) => {
         writeFileSync(join(base, `index.json`), canonical(index));
         const stale = index.entries.filter((entry) => entry.stale).length;
         process.stdout.write(
-            `${index.entries.length} documented, ${stale} stale, ${index.undocumented.length} undocumented, ${index.orphans.length} orphaned\n`,
+            `${index.entries.length} documented, ${stale} stale, ${index.undocumented.length} undocumented, ${index.orphans.length} orphaned (${label})\n`,
         );
         return 0;
     }

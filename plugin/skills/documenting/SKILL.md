@@ -27,21 +27,16 @@ anchors, the size and neighbour facts, whether the page is stale: is derived fro
 `intentic-docs` is on your PATH:
 
 ```sh
-intentic-docs facts    --repo intentic                            # packages, dependency edges, sizes, revisions
-intentic-docs validate --repo intentic --from published           # every package has a README, every anchor resolves
-intentic-docs check    --repo intentic --from published --write   # rewrite index.json (staleness, orphans, facts)
+intentic-docs facts               # packages, dependency edges, sizes, revisions
+intentic-docs validate            # every package has a README, every anchor resolves
+intentic-docs check --write       # rewrite index.json (staleness, orphans, facts)
 ```
 
-**`--repo` names a repository under the workspace root, not the directory you are standing in.** It is resolved
-against `--root` (`/work`), so `cd`-ing into a repository changes nothing about how you spell it: from inside
-`/work/intentic` it is still `--repo intentic`. `--repo .` is the tempting shorthand for "this one" and it means
-the workspace itself: which documents nothing, so the run answers about the wrong tree, leaves the repository's
-real index unrefreshed, and drops an empty one at the top of the workspace. Omit the flag entirely only when you
-genuinely mean the workspace root repository.
-
-**`--from published` is not optional.** Without it the tool reads and writes the *draft* tree instead: the one a
-generation run stages for the owner to review: and the app reads that tree to decide whether there is a draft
-waiting. Point it at the wrong one and you announce a draft nobody wrote.
+Run from inside a repository, these work on that repository's own documents. `--repo` names another one: a
+repository under the workspace root (`--repo intentic`, from anywhere), or `.` or a path for the repository that
+directory is in. `--from staging` reads the draft a generation run stages for the owner to review instead; the
+tool defaults to it only inside a generation run's own conversation. `validate` and `check --write` end by naming
+the repository and the tree they read.
 
 ## The rule that matters most
 
@@ -59,7 +54,7 @@ a signal to cut it back, not to update it more diligently.
 
 There is nothing to bump when you edit one. Staleness is derived: `intentic-docs check` compares the last commit
 that touched the package against the last commit that touched its README, so editing the README in the same
-commit *is* the update. Run `intentic-docs check --from published --write` afterwards so the index agrees.
+commit *is* the update. Run `intentic-docs check --write` afterwards so the index agrees.
 
 ## The shape of a package README
 

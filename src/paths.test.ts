@@ -2,6 +2,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import {
+    ANY_RUN_PREFIX,
     conversationIdOf,
     DOCS_DIR,
     holdsDraft,
@@ -155,5 +156,10 @@ describe(`bin/intentic-docs constants`, () => {
     // The tool's detection and the browser's page read both key off this filename; disagreement reads as no docs.
     it(`declares the same page filename as paths.ts`, () => {
         expect(declared(`README_TAIL`)).toBe(README_TAIL);
+    });
+
+    // The tool defaults to the draft tree only inside a run's own conversation, which it knows by this id prefix.
+    it(`declares the same run conversation prefix as paths.ts`, () => {
+        expect(declared(`RUN_CONVERSATION_PREFIX`)).toBe(ANY_RUN_PREFIX);
     });
 });
