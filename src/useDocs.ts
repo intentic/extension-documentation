@@ -3,7 +3,7 @@ import { WorkspaceChildrenSchema } from "@intentic/sandbox-contract";
 import { computed, type Ref } from "vue";
 import { type DocIndex, type RepoDoc, parseDocIndex, parseRepoDoc } from "./docModel.js";
 import { host } from "./host.js";
-import { holdsDraft, INDEX_TAIL, packagePageTail, publishedPath, REPO_DOC_TAIL, REPO_PROSE_TAIL, stagingDir, stagingPath } from "./paths.js";
+import { holdsDraft, INDEX_TAIL, packagePageTail, publishedPath, REPO_DOC_TAIL, REPO_HTML_TAIL, REPO_PROSE_TAIL, stagingDir, stagingPath } from "./paths.js";
 
 // Reads a document set from either tree (published or staged); since they share tails, one reader serves both and the
 // view just picks a source. No API, no server-side index: the files are the state.
@@ -16,6 +16,8 @@ const pathFor = (source: DocSource, repo: string, tail: string): string =>
 export interface DocSetState {
     readonly repoDoc: RepoDoc | undefined;
     readonly prose: string | undefined;
+    // repo.html, the interactive page drawn above the prose, when the set has one.
+    readonly html: string | undefined;
     readonly index: DocIndex | undefined;
 }
 
@@ -34,20 +36,22 @@ export function useDocs(repo: Ref<string>, source: Ref<DocSource>) {
         }
     };
 
-    // The set's three top-level files in one query; a missing one is the ordinary first state for an undocumented repo,
-    // so reads answer undefined rather than throw.
+    // The set's top-level files in one query; a missing one is the ordinary first state for an undocumented repo, so
+    // reads answer undefined rather than throw.
     const setQuery = useQuery({
         queryKey: key,
         enabled: computed(() => api.sandbox.reachable()),
         queryFn: async (): Promise<DocSetState> => {
-            const [repoText, prose, indexText] = await Promise.all([
+            const [repoText, prose, html, indexText] = await Promise.all([
                 api.workspace.file(pathFor(source.value, repo.value, REPO_DOC_TAIL)),
                 api.workspace.file(pathFor(source.value, repo.value, REPO_PROSE_TAIL)),
+                api.workspace.file(pathFor(source.value, repo.value, REPO_HTML_TAIL)),
                 api.workspace.file(pathFor(source.value, repo.value, INDEX_TAIL)),
             ]);
             return {
                 repoDoc: repoText === undefined ? undefined : parseRepoDoc(repoText),
                 prose,
+                html,
                 index: indexText === undefined ? undefined : parseDocIndex(indexText),
             };
         },
@@ -59,13 +63,16 @@ export function useDocs(repo: Ref<string>, source: Ref<DocSource>) {
         useQuery({
             queryKey: computed(() => api.sandbox.key(`documentation`, `page`, source.value, repo.value, dir.value ?? ``)),
             enabled: computed(() => api.sandbox.reachable() && dir.value !== undefined),
-            queryFn: async (): Promise<string | undefined> => {
+            // A missing README is null in the cache: vue-query refuses `undefined` as data, failing the query with an
+            // error for what is only a package with no page yet. Readers still see undefined, through `select`.
+            queryFn: async (): Promise<string | null> => {
                 const at = dir.value;
                 if (at === undefined) {
-                    return undefined;
+                    return null;
                 }
-                return await api.workspace.file(pathFor(source.value, repo.value, packagePageTail(at)));
+                return (await api.workspace.file(pathFor(source.value, repo.value, packagePageTail(at)))) ?? null;
             },
+            select: (text: string | null): string | undefined => text ?? undefined,
         });
 
     // Whether a repo has a staged set, from a directory listing (`holdsDraft`), since a half-written draft still

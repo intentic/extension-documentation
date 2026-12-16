@@ -19,11 +19,24 @@ mechanism. A page you have open while editing gets fixed; a page two directories
 
 Only the repository-level map lives apart, because it is the one thing that is about no single package.
 
-The document is **markdown with typed figure fences**: not HTML, and not a JSON document model.
+The document is **markdown with typed figure fences**, not a JSON document model. One file per repository may be
+HTML: `repo.html`, an interactive page the Overview draws above `repo.md`, for the map a reader explores rather than
+reads. `repo.md` stays the repository's page and every package's page stays its `README.md`, which renders on GitHub,
+in the file tree and in a diff alike.
 
-- **Not HTML.** Agent-authored HTML renders in a locked-down `srcdoc` iframe (the `DirectoryUiHost` path), which is
-  an opaque origin: it cannot see the design tokens, dark mode, or fonts, so every page becomes a separate little
-  website. Charts would need a CDN fetch that fails offline. A 900-line generated HTML diff is unreviewable.
+- **HTML for that one page only, and held so the old objections no longer hold.** Each one is answered by how the
+  view frames the page, not by trusting whoever wrote it:
+  - *A sealed frame cannot see the design tokens, dark mode or fonts.* It still cannot, so the view hands them in:
+    the host's theme as the same CSS variables a chat page gets, sent again by message the moment the look
+    changes (no reload), and the host's own font files as `data:` URIs.
+  - *Charts need a CDN, which fails offline.* Nothing loads. A content policy at the top of the page's head refuses
+    every network request, and `intentic-docs validate` refuses a page that names a remote script, stylesheet,
+    image, font or connection before anyone publishes it. The data arrives from the view, so the page is drawing
+    code and nothing else.
+  - *A 900-line generated HTML diff is unreviewable.* The facts are not in the file. Package sizes, edges,
+    staleness, which topic pages discuss which package, and the inside of the layered packages all come from
+    `index.json` at load, which the tool writes. What is left to review is layout and code, under a 256 KB budget
+    the tool enforces.
 - **Not a fat JSON model.** `responsibilities: string[]` + `flows: [{ steps }]` forces every explanation into one
   predeclared shape, splits the narrative from the figures that belong inside it, and makes an unreadable JSON diff
   the review surface. It also degrades worse: a malformed figure costs the page instead of costing one figure.
@@ -34,7 +47,7 @@ The document is **markdown with typed figure fences**: not HTML, and not a JSON 
 
 | Layer | Produced by | Why there |
 | --- | --- | --- |
-| **Facts**: package graph, sizes, revisions, every one-liner, every anchor, every measured figure | `bin/intentic-docs` | a script is exact and free; a model is plausible and wrong |
+| **Facts**: package graph, sizes, revisions, every one-liner, every anchor, every measured figure, which topic pages mention which package, the inside of a layered package | `bin/intentic-docs` | a script is exact and free; a model is plausible and wrong |
 | **Judgement**: what a thing is for, which packages form a component, what to read first, what surprises | the agent, in `README.md` / `repo.md` | the only part that needs a mind, and the only part worth reviewing |
 | **Presentation**: theme, layout, dark mode, dagre, a11y | the app (`@intentic/ui`) | nothing authored carries a colour, a coordinate or a size |
 
@@ -52,7 +65,10 @@ dependency graph cannot say: a request's path, a state machine, an ordering.
 <repo>/docs/architecture/         PUBLISHED — the map, and only the map
 ├── repo.json                     components, glossary, reading order          (authored)
 ├── repo.md                       the repository's own page                    (authored)
-└── index.json                    one-liners, anchors, facts, staleness        (GENERATED — never by hand)
+├── repo.html                     the Overview's interactive page, optional    (authored)
+├── <topic>.md                    cross-cutting topic pages, indexed by name   (authored, read in the Workspace)
+└── index.json                    one-liners, anchors, facts, staleness,       (GENERATED — never by hand)
+                                  topics, the inside of layered packages
 
 .intentic/config/docs/<repo>/…           STAGED — the same tails, a draft awaiting the owner
 ```
@@ -131,6 +147,83 @@ A README is prose, and two parts of it are also data:
 Package-relative on purpose: the same link has to work on GitHub, in the file tree, and in the documentation
 view. The tool returns them repo-relative, which is what every reader of the index wants.
 
+## The interactive page
+
+`repo.html`, when a repository has one, is drawn first on the Overview, across the whole detail column, with
+`repo.md`'s prose below it. Without one the Overview is the prose, as before. Publishing copies it like the other map
+tails, and a staged one counts as a draft. [src/DocFrame.vue](src/DocFrame.vue) holds the frame and
+[src/docsPage.ts](src/docsPage.ts) everything said across it.
+
+**The frame** is `sandbox="allow-scripts"` and nothing more, so the page has an opaque origin: no cookies, no
+storage, no reach into the app. The view writes the chat's content policy (`SEALED_PAGE_POLICY`) as the first thing in
+the page's head, ahead of anything the page names, and it refuses every network load: a script, style, image or font
+is inline or a `data:` URI. The frame's `srcdoc` is a small shell that asks the view for the page once it has a width
+and writes it in, so a page that measures itself as it loads never measures 0×0.
+
+**What the page can count on**, in place before its own first script runs:
+
+```js
+window.intenticDocs = {
+  data,             // { repo, repoDoc, index, topics, state }, below
+  onData(cb),       // cb(data) whenever the set changes; returns an unsubscribe
+  theme,            // { appearance: "light" | "dark", variables: { "--background": "…", … } }
+  onTheme(cb),      // cb(theme) on every change of look; also an `intentic:theme` event on document
+  openDoc(dir),     // a package's page, as a history entry: Back comes back here
+  openOverview(),   // the Overview
+  openFile(path),   // a repository-relative file or folder, opened in the Workspace
+  setState(value),  // any JSON value up to 2000 characters; kept in the URL, back as data.state after a reload
+  setHeight(px),    // fix the frame's height; setHeight() goes back to measuring
+};
+```
+
+- **Data.** `repo` is the repository's name. `repoDoc` is `repo.json` (components, glossary, reading order).
+  `index` is `index.json` without its `topics` (`entries`, `edges`, `orphans`, `undocumented`, `generatedAt`),
+  each entry carrying `inside` when it has one. `topics` lists the topic pages. `state` is what `setState` last
+  kept. All of it has been through the same total parsers the view reads with, so the page sees what the view sees,
+  and an absent file is `undefined` rather than an error.
+- **Theme.** The page's `:root` carries `PAGE_THEME_VARIABLES` ([src/pageSeal.ts](src/pageSeal.ts)):
+  `--background`, `--foreground`, `--card`, `--muted`, `--primary`, `--accent` (each with its `-foreground`),
+  `--border`, `--input`, `--ring`, `--success`, `--warning`, `--danger`, `--info`, `--chart-1` to `--chart-5`,
+  `--code-background`, `--radius`, `--font-sans`, `--font-mono`. A page styled with `var(--…)` follows light and
+  dark with no code of its own; `onTheme` is for what CSS cannot reach, like a canvas. The page's background is
+  transparent, so it sits on the app's canvas.
+- **Height.** The frame follows the page's height as it changes, between 120 and 4000 pixels. A page that wants a
+  scroller of its own fixes a height with `setHeight`.
+- **Links** need no bridge. `#id` scrolls within the page. An `http(s)` link opens a new tab. A relative link is a
+  file beside the page, resolved against `docs/architecture/` and opened in the Workspace. Anything else does
+  nothing, and nothing ever navigates the frame itself.
+- **What the view believes.** Only messages from the frame's own window, each read whole by `readDocsAsk`: an
+  unknown method, a path that climbs out of the repository or a state that is not JSON or too long is nothing.
+  Opening a page, a file or a link also needs a press inside the frame, so a page cannot move the reader on its
+  own. `setState` needs none: it only writes the URL.
+
+`intentic-docs validate` and `check` read `repo.html` too. Each refuses a page past 256 KB (`REPO_HTML_MAX_BYTES`),
+and names everything in it that would load from outside the page: an element's `src`, `srcset`, `href` or `poster`,
+a CSS `url()` or `@import`, a static `import`, and a `fetch`, `import()`, `WebSocket`, `EventSource` or request
+`open` aimed at an address. A file beside the page counts as outside too, since the frame cannot read it either; only
+`data:`, `blob:` and `#fragment` stay in. It is a lint read by pattern; the policy is what refuses at run time,
+whatever a script builds on the fly. `check --write` still writes the index, then exits 1.
+
+### The facts the page draws
+
+Two parts of `index.json` exist for the page. `intentic-docs check --write` computes both:
+
+- **`topics`**: every markdown page in the published `docs/architecture/` except `repo.md`, as
+  `{ file, title, oneLiner, packages: [{ dir, mentions }] }`. The title is its `# H1`, the one-liner its lead
+  sentence, and a mention is the package's dir written in the text. A dir of one segment counts only inside a path
+  or backticks, so `server` the word is not `server` the package.
+- **`inside`**, on the entry of each package with a `layers.json`:
+  `{ layers: [{ name, about }], units: [{ id, layer, loc, files, entries: [{ file, count }] }], imports: [[from, to, count]], packages: [[from, to, count]] }`.
+  A unit is a directory under the layers file's `root`, or a subdirectory of one of its `shelves`; files at the root
+  itself are the unit `(surface)`. `imports` counts value imports between units, resolved from relative specifiers
+  (`import type` is not a dependency at run time). `packages` counts imports of another documented package by its
+  name, with `to` that package's dir. `entries` are the up-to-four files of a unit that other units import most.
+  Tests, `*.testing.ts`, `.d.ts` and stories are not counted anywhere.
+
+The two edge lists are `[from, to, count]` triples rather than objects because they are the bulk: the daemon alone
+has over a thousand, and objects would add about 70 KB to a file the browser reads whole. An index written before
+either existed reads as no topics and no `inside`.
+
 ## Three places you read a document
 
 | Surface | Subject | Why it exists |
@@ -185,6 +278,11 @@ the prose two sets of padding for it.
 - [src/advance.ts](src/advance.ts): the derived, idempotent advance from map to fan-out, run from activation
 - [src/usePublish.ts](src/usePublish.ts): write → stage → commit, and the index caveat it cannot rule out
 - [src/docPresence.ts](src/docPresence.ts): which directories have a page, for the tree's row icon
+- [src/docsPage.ts](src/docsPage.ts): `repo.html`'s contract: the helper it gets, the shell, and `readDocsAsk`, the
+  one reader of what it says
+- [src/DocFrame.vue](src/DocFrame.vue): the sealed frame on the Overview, its height, theme, data and asks
+- [src/pageSeal.ts](src/pageSeal.ts) and [src/pageTheme.ts](src/pageTheme.ts): the policy, the theme names and the
+  probe that reads the host's look, as the chat's frame has them
 - [bin/intentic-docs](bin/intentic-docs): facts / validate / check, and the README parsing all three rest on
 - [plugin/skills/documenting/SKILL.md](plugin/skills/documenting/SKILL.md): the conventions, taught to every turn
 
@@ -193,12 +291,17 @@ The figure vocabulary itself lives in the design system, since the app renders i
 
 ## The URL is the state
 
-`/ext/documentation?repo=<repo>&doc=<package-dir>`: which document is open lives in the query, so a page can be
+`/ext/documentation?repo=<repo>&doc=<package-dir>&view=<json>`: which document is open lives in the query, so a page can be
 linked to and a reload lands where you were. The view *derives* its selection from the URL rather than mirroring it
 into a ref: mirroring needs one watcher to follow the URL and another to write it, and those two fight (the
 classic symptom being Back moving the URL while the view stays put). Selecting a page pushes a history entry;
 choosing a repository replaces one and clears `doc`, because a document path only means something inside its own
 repository.
+
+`view` is the interactive page's own state: whatever JSON it handed `setState`, kept as text and handed back as
+`data.state`, so a reload or a shared link opens the map where it was. The page's every click replaces it rather than
+pushing, since Back should not walk through each one; opening a package's page pushes and leaves `view` behind, so
+Back returns to the map as it was. Choosing a repository clears it.
 
 The published/draft toggle is deliberately **not** in the URL. A draft is one person's unreviewed work in progress,
 so a link carrying "show me your draft" would either mislead the recipient or show them nothing.
@@ -226,10 +329,21 @@ patching your own key never disturbs another view's.
   absolute one names the repository holding that directory (`resolveRepo`); a bare name is still a tail under the
   root. `check --write` still refuses any index with no packages, no pages and no orphans, which is the same nothing
   a single-package repository produces and is never worth a file either way.
-- `bin/intentic-docs` duplicates three path constants and the run conversation prefix from `src/paths.ts`: it is
+- `bin/intentic-docs` duplicates four path constants and the run conversation prefix from `src/paths.ts`: it is
   plain ESM executed directly by the agent's shell, so it cannot import TypeScript. `paths.test.ts` pins them
   together so the duplication cannot drift; `README_TAIL` matters most, since the tool decides what is documented by looking for that filename and
-  the browser reads the page back from it.
+  the browser reads the page back from it. `REPO_HTML_TAIL` is the other one with teeth: the tool lints the file the
+  view draws only while both spell it the same.
+- [src/pageSeal.ts](src/pageSeal.ts) is a copy of the minimum of `@intentic/sandbox-contract/text/pages` (1.453.0):
+  the policy, the bridge's method names, the theme variable names and fallbacks, the scroll guard. The extension pins
+  sandbox-contract 1.281.0, whose index still exports the `WorkspaceChildrenSchema`, `GitStatusSchema`,
+  `AgentsListSchema` and `AgentRunPickSchema` it parses the wire with; 1.453.0 dropped them, so the bump would have
+  moved every existing route onto newer schemas to gain four constants. The `wire.ts` follow-up below is what ends
+  the copy. Until then, a change to the chat frame's policy has to be made here by hand.
+- The frame's theme is probed off the host page's CSS roles ([src/pageTheme.ts](src/pageTheme.ts), the role map
+  copied from the editor's `pageTheme.ts`), because the published API says only light or dark. A skin that renames a
+  role leaves that variable at its `PAGE_FALLBACK_THEMES` value, so the page goes plain rather than wrong. (The
+  editor's probe has no such fallback: there, a missing role reads as the body's text colour.)
 - The `directory` surface activates for **every** repo, because `detect()` is synchronous over the public facts and
   cannot read a file. The honest refinement is a `docs` fact on `RepoFacts`, one line beside `userStories` in the
   daemon's panels route.

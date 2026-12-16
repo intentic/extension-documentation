@@ -32,6 +32,7 @@ const index = {
     ],
     orphans: [],
     undocumented: [],
+    topics: [],
 } as DocIndex;
 
 const repoDoc = {

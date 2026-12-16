@@ -74,6 +74,57 @@ export interface DocIndexEntry {
     readonly reason?: string;
     // Commits touching this dir since the README was last written. Zero and not stale is the healthy state.
     readonly behind: number;
+    // The package's own graph, for one that declares its layers (`layers.json`); measured, never authored.
+    readonly inside?: DocInside;
+}
+
+// One layer a package's `layers.json` declares, lowest first, and what belongs in it.
+export interface DocLayer {
+    readonly name: string;
+    readonly about: string;
+}
+
+// A file of a unit that other units import, and how many imports reach it.
+export interface DocUnitEntry {
+    readonly file: string;
+    readonly count: number;
+}
+
+// A directory under the package's root (`(surface)` for the root's own files; under a shelf, each subdirectory), with
+// the size of its non-test sources and the files the rest of the package walks in through.
+export interface DocUnit {
+    readonly id: string;
+    readonly layer: string;
+    readonly loc: number;
+    readonly files: number;
+    readonly entries: readonly DocUnitEntry[];
+}
+
+// `[from, to, count]`: value imports from one unit to another, or to another documented package's dir. A triple rather
+// than an object because the daemon alone has a thousand of them, and the index carries them on one line each.
+export type DocInsideEdge = readonly [from: string, to: string, count: number];
+
+export interface DocInside {
+    readonly layers: readonly DocLayer[];
+    readonly units: readonly DocUnit[];
+    readonly imports: readonly DocInsideEdge[];
+    readonly packages: readonly DocInsideEdge[];
+}
+
+// How often a topic page names one package, by its dir.
+export interface DocTopicMention {
+    readonly dir: string;
+    readonly mentions: number;
+}
+
+// A topic page: a `docs/architecture/*.md` other than repo.md, which the Documentation view lists nowhere; the
+// interactive page draws its lenses from these, counted by the tool so they cannot rot.
+export interface DocTopic {
+    readonly file: string;
+    readonly title: string;
+    readonly oneLiner: string;
+    // Most-mentioned first.
+    readonly packages: readonly DocTopicMention[];
 }
 
 // One intra-repo dependency, for the neighbour figure; `dev` marks a build/test-only edge, drawn weaker.
@@ -93,6 +144,8 @@ export interface DocIndex {
     readonly orphans: readonly string[];
     // Package dirs with no README; shown as a number in the view, never as a rail badge, since it's lit every day.
     readonly undocumented: readonly string[];
+    // Empty for an index written before topics were counted.
+    readonly topics: readonly DocTopic[];
 }
 
 // Total parsing.
@@ -153,6 +206,79 @@ const anchorOf = (value: unknown): DocAnchor | undefined => {
     const line = num(value[`line`]);
     // A line number of 0 is not a line; anchors are 1-indexed like every other path:line in this workspace.
     return { path, what, line: line !== undefined && line >= 1 ? Math.floor(line) : undefined };
+};
+
+const records = <T>(value: unknown, read: (item: Record<string, unknown>) => T | undefined): T[] =>
+    (Array.isArray(value) ? value : []).flatMap((item) => {
+        const one = isRecord(item) ? read(item) : undefined;
+        return one === undefined ? [] : [one];
+    });
+
+const count = (value: unknown): number | undefined => {
+    const n = num(value);
+    return n !== undefined && n >= 0 ? Math.floor(n) : undefined;
+};
+
+const edgeOf = (value: unknown): DocInsideEdge | undefined => {
+    if (!Array.isArray(value)) {
+        return undefined;
+    }
+    const [from, to, times] = [str(value[0]), str(value[1]), count(value[2])];
+    return from === undefined || to === undefined || times === undefined ? undefined : [from, to, times];
+};
+
+const edgesOf = (value: unknown): DocInsideEdge[] =>
+    (Array.isArray(value) ? value : []).flatMap((item) => {
+        const edge = edgeOf(item);
+        return edge === undefined ? [] : [edge];
+    });
+
+// A malformed inside costs only the figure drawn from it: units with no id, or edges that are not triples, are dropped.
+const insideOf = (value: unknown): DocInside | undefined => {
+    if (!isRecord(value)) {
+        return undefined;
+    }
+    return {
+        layers: records(value[`layers`], (item) => {
+            const name = str(item[`name`]);
+            return name === undefined ? undefined : { name, about: str(item[`about`]) ?? `` };
+        }),
+        units: records(value[`units`], (item) => {
+            const id = str(item[`id`]);
+            return id === undefined
+                ? undefined
+                : {
+                      id,
+                      layer: str(item[`layer`]) ?? `(none)`,
+                      loc: count(item[`loc`]) ?? 0,
+                      files: count(item[`files`]) ?? 0,
+                      entries: records(item[`entries`], (entry) => {
+                          const file = str(entry[`file`]);
+                          const times = count(entry[`count`]);
+                          return file === undefined || times === undefined ? undefined : { file, count: times };
+                      }),
+                  };
+        }),
+        imports: edgesOf(value[`imports`]),
+        packages: edgesOf(value[`packages`]),
+    };
+};
+
+const topicOf = (item: Record<string, unknown>): DocTopic | undefined => {
+    const file = str(item[`file`]);
+    if (file === undefined) {
+        return undefined;
+    }
+    return {
+        file,
+        title: str(item[`title`]) ?? file.replace(/\.md$/, ``),
+        oneLiner: str(item[`oneLiner`]) ?? ``,
+        packages: records(item[`packages`], (entry) => {
+            const dir = str(entry[`dir`]);
+            const mentions = count(entry[`mentions`]);
+            return dir === undefined || mentions === undefined || mentions === 0 ? undefined : { dir, mentions };
+        }),
+    };
 };
 
 const parsed = (text: string): unknown => {
@@ -236,6 +362,7 @@ export const parseDocIndex = (text: string): DocIndex | undefined => {
                     stale: item[`stale`] === true,
                     reason: str(item[`reason`]),
                     behind: num(item[`behind`]) ?? 0,
+                    inside: insideOf(item[`inside`]),
                 },
             ];
         }),
@@ -249,6 +376,7 @@ export const parseDocIndex = (text: string): DocIndex | undefined => {
         }),
         orphans: strings(body[`orphans`]),
         undocumented: strings(body[`undocumented`]),
+        topics: records(body[`topics`], topicOf),
     };
 };
 

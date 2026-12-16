@@ -10,6 +10,8 @@ import { fileURLToPath } from "node:url";
 export const DOCS_DIR = "docs/architecture";
 export const STAGING_ROOT = ".intentic/config/docs";
 export const README_TAIL = "README.md";
+// The repository's interactive page, drawn above repo.md on the Overview in a sealed frame (src/docsPage.ts).
+export const REPO_HTML_TAIL = "repo.html";
 // Every conversation a generation run starts carries this prefix in its id (paths.ts ANY_RUN_PREFIX), and its shell
 // names that conversation in INTENTIC_TURN_OWNER: how the tool knows it is writing a draft rather than editing the repo.
 export const RUN_CONVERSATION_PREFIX = "dg-";
@@ -25,6 +27,9 @@ const MAX_MEASURED_BYTES = 512 * 1024;
 const MAX_DEPTH = 5;
 // A one-liner is a tooltip and a list row. Past this it is a paragraph that has been let loose.
 const ONE_LINER_MAX = 200;
+// repo.html is reviewed like any other authored file, and the facts it draws arrive through the frame's data bridge, so
+// what it carries is layout, styles and script: a page past this has inlined data or pictures it should not hold.
+export const REPO_HTML_MAX_BYTES = 256 * 1024;
 
 // ---- shell ---------------------------------------------------------------------------------------------------
 
@@ -53,8 +58,20 @@ const readText = (path) => {
     }
 };
 
-/* Generated JSON uses sorted keys, two-space indentation, and a trailing newline. */
-const canonical = (value) => `${JSON.stringify(sortKeys(value), undefined, 2)}\n`;
+/* Generated JSON uses sorted keys, two-space indentation, and a trailing newline. A short row of scalars (an `inside`
+   import triple) stays on one line: printed a value per line, a package's inner graph alone doubled the index. */
+const TUPLE_MAX = 4;
+const isTuple = (value) => Array.isArray(value) && value.length > 0 && value.length <= TUPLE_MAX && value.every((item) => item === null || typeof item !== `object`);
+export const canonical = (value) => {
+    const tuples = [];
+    // Each tuple is swapped for a placeholder string JSON cannot otherwise produce, then printed whole in its place.
+    const text = JSON.stringify(
+        sortKeys(value),
+        (_key, item) => (isTuple(item) ? `\u0000tuple:${tuples.push(`[${item.map((cell) => JSON.stringify(cell)).join(`, `)}]`) - 1}` : item),
+        2,
+    );
+    return `${text.replace(/"\\u0000tuple:(\d+)"/g, (_whole, at) => tuples[Number(at)])}\n`;
+};
 
 const sortKeys = (value) => {
     if (Array.isArray(value)) {
@@ -155,6 +172,159 @@ const keyFilesOf = (markdown, dir) => {
         });
     }
     return anchors;
+};
+
+// ---- topic pages ---------------------------------------------------------------------------------------------
+
+/* A page's title is its first `# H1`, as plain text. */
+const titleOf = (markdown) => {
+    const line = markdown.split(/\r?\n/).find((candidate) => /^#\s+\S/.test(candidate));
+    return line === undefined ? undefined : plain(line.replace(/^#\s+/, ``).replace(/\s+#+\s*$/, ``));
+};
+
+const escapeRegExp = (text) => text.replace(/[.*+?^${}()|[\]\\]/g, `\\$&`);
+
+/* Where a package dir is named as a path: not inside a longer name (`_editor/web` is not in `_editor/web-kit`), with
+   anything below it counting as it (`_editor/web/src/x.ts`), from a link that climbs to it (`../../_editor/web`) too. A
+   one-segment dir is an ordinary word as well (`server`), so it counts only where it reads as a path: before or after a
+   slash, or alone in a code span. */
+const mentionPattern = (dir) => {
+    const name = escapeRegExp(dir);
+    return dir.includes(`/`)
+        ? new RegExp(`(?<![\\w.-])${name}(?![\\w-])`, `g`)
+        : new RegExp(`(?<![\\w.-])(?:${name}(?=/)|(?<=/)${name}(?![\\w-])|(?<=\`)${name}(?=\`))`, `g`);
+};
+
+/* How often a page names each package, a mention going to the deepest package it names (`_a/b/c/x` is `_a/b/c`'s, not
+   also `_a/b`'s); most-mentioned first. */
+export const mentionsOf = (text, dirs) => {
+    const taken = [];
+    const counts = new Map();
+    for (const dir of [...dirs].filter((candidate) => candidate !== ``).sort((left, right) => right.length - left.length || left.localeCompare(right))) {
+        for (const match of text.matchAll(mentionPattern(dir))) {
+            const start = match.index;
+            const end = start + match[0].length;
+            if (taken.some(([from, to]) => start < to && end > from)) {
+                continue;
+            }
+            taken.push([start, end]);
+            counts.set(dir, (counts.get(dir) ?? 0) + 1);
+        }
+    }
+    return [...counts]
+        .map(([dir, mentions]) => ({ dir, mentions }))
+        .sort((left, right) => right.mentions - left.mentions || left.dir.localeCompare(right.dir));
+};
+
+/* The repository's topic pages: every `docs/architecture/*.md` but repo.md, read from the published tree whichever tree
+   is indexed, since a topic page is never staged. What the map's lenses draw from, counted here so they cannot rot. */
+const topicsOf = (repoRoot, dirs) => {
+    const base = join(repoRoot, DOCS_DIR);
+    let names;
+    try {
+        names = readdirSync(base, { withFileTypes: true })
+            .filter((entry) => entry.isFile() && entry.name.endsWith(`.md`) && entry.name !== `repo.md`)
+            .map((entry) => entry.name)
+            .sort();
+    } catch {
+        return [];
+    }
+    return names.flatMap((file) => {
+        const markdown = readText(join(base, file));
+        if (markdown === undefined) {
+            return [];
+        }
+        return [{ file, title: titleOf(markdown) ?? file.replace(/\.md$/, ``), oneLiner: leadSentence(markdown) ?? ``, packages: mentionsOf(markdown, dirs) }];
+    });
+};
+
+// ---- repo.html ---------------------------------------------------------------------------------------------------
+
+/* What a reference names, if the page cannot carry it: undefined for something already inside (data:, blob:, a #place,
+   a value a script fills in), else whether it is the internet or a file beside the page, both of which the frame's
+   policy refuses. */
+const outside = (raw) => {
+    const value = raw.trim();
+    if (value === `` || /^(?:data|blob|about|javascript):/i.test(value) || value.startsWith(`#`) || /\$\{|\{\{/.test(value)) {
+        return undefined;
+    }
+    return /^(?:[a-z][a-z0-9+.-]*:|\/\/)/i.test(value) ? `the internet` : `a file`;
+};
+
+const ELEMENT_REFS = /<(script|link|img|source|video|audio|track|iframe|embed|object|input|image|use|base)\b([^>]*)>/gi;
+const ATTRIBUTE = /(?:^|\s)(src|srcset|href|xlink:href|poster|data)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'>]+))/gi;
+const CSS_URL = /url\(\s*(['"]?)([^'")]*)\1\s*\)/gi;
+const CSS_IMPORT = /@import\s+(?:url\(\s*)?(['"]?)([^'")\s;]+)/gi;
+const STATIC_IMPORT = /\b(?:import|export)\s+(?:[^'"`;]*?\bfrom\s*)?(['"])([^'"]+)\1/g;
+const SCRIPT_LOADS = /\b(fetch|import|importScripts|EventSource|WebSocket|Worker|SharedWorker|sendBeacon|open)\s*\(\s*(?:(['"`])[A-Z]+\2\s*,\s*)?(['"`])([^'"`]*)\3/g;
+
+/* Everything in a repo.html that would load from outside it: what `validate` refuses. A lint, read by pattern; the frame's
+   policy is what actually refuses, at run time, whatever a script builds on the fly. */
+export const remoteLoadsOf = (html) => {
+    const text = html.replace(/<!--[\s\S]*?-->/g, ``);
+    const found = [];
+    const say = (what, value) => {
+        const where = outside(value);
+        if (where !== undefined) {
+            found.push(`${what} loads ${value.trim().slice(0, 80)} from ${where}`);
+        }
+    };
+    for (const [, tag, attributes] of text.matchAll(ELEMENT_REFS)) {
+        const element = tag.toLowerCase();
+        for (const match of attributes.matchAll(ATTRIBUTE)) {
+            const name = match[1].toLowerCase();
+            const value = match[2] ?? match[3] ?? match[4] ?? ``;
+            // A link on an anchor is a navigation, not a load; `<a>` is not in ELEMENT_REFS for that reason.
+            if (name === `srcset`) {
+                // Candidates part at a comma and a space: a data: URI holds a bare comma of its own.
+                for (const candidate of value.split(/,\s+/)) {
+                    say(`<${element} srcset>`, candidate.trim().split(/\s+/)[0] ?? ``);
+                }
+            } else {
+                say(`<${element} ${name}>`, value);
+            }
+        }
+    }
+    for (const match of text.matchAll(CSS_IMPORT)) {
+        say(`@import`, match[2]);
+    }
+    for (const match of text.matchAll(CSS_URL)) {
+        say(`url()`, match[2]);
+    }
+    for (const match of text.matchAll(SCRIPT_LOADS)) {
+        const value = match[4];
+        // Only an address is a load here: `import("./x")` names no network, and an `open` without a method first is a
+        // window's (a navigation the frame's seal refuses anyway), not a request's.
+        if (/^(?:https?:|wss?:|\/\/)/i.test(value.trim()) && (match[1] !== `open` || match[2] !== undefined)) {
+            say(`${match[1]}()`, value);
+        }
+    }
+    for (const match of text.matchAll(STATIC_IMPORT)) {
+        if (/^(?:https?:|\/\/)/i.test(match[2].trim())) {
+            say(`import`, match[2]);
+        }
+    }
+    return [...new Set(found)];
+};
+
+/* What is wrong with the repo.html at `path`, if there is one there. */
+const pageProblems = (root, path) => {
+    if (!existsSync(path)) {
+        return [];
+    }
+    const name = relative(root, path);
+    const html = readText(path) ?? ``;
+    const problems = [];
+    const bytes = Buffer.byteLength(html, `utf8`);
+    if (bytes > REPO_HTML_MAX_BYTES) {
+        problems.push(
+            `${name} is ${Math.ceil(bytes / 1024)} KB, past the ${REPO_HTML_MAX_BYTES / 1024} KB budget — read facts from window.intenticDocs.data instead of inlining them`,
+        );
+    }
+    for (const load of remoteLoadsOf(html)) {
+        problems.push(`${name}: ${load} — the page is sealed off the network; inline it (a data: URI for a picture or font)`);
+    }
+    return problems;
 };
 
 // ---- discovery -----------------------------------------------------------------------------------------------
@@ -275,6 +445,152 @@ const dependencyEdges = (repoRoot, packages) => {
         }
     }
     return edges.sort((left, right) => `${left.from}->${left.to}`.localeCompare(`${right.from}->${right.to}`));
+};
+
+// ---- a package's inside ------------------------------------------------------------------------------------------
+
+/* A package that declares its own layers (`layers.json`: the daemon's and the editor's, which _tools/checks hold their
+   imports to) is a graph of its own: its units, their sizes, and the value imports between them and out to the other
+   documented packages. Measured the way those checks read it, so the map draws the same shape the build enforces. */
+export const LAYERS_TAIL = "layers.json";
+// How many of a unit's most-imported files it names: where another unit walks in.
+const UNIT_ENTRIES = 4;
+const INNER_SOURCE = /\.(ts|tsx|vue|mts)$/;
+// Tests and their helpers, stories and declarations are not what the package runs.
+const INNER_SKIP = /\.(test|testing|spec|stories|d)\.(ts|tsx|mts)$|\.test\.vue$/;
+// A static import or re-export (group 2 marks `type`, group 3 the specifier), or a dynamic import (group 4).
+const INNER_IMPORT = /(?:^|[\n;])\s*(import|export)\s+(type\s+)?(?:[^'"`;]*?\sfrom\s*)?['"]([^'"]+)['"]|import\(\s*['"]([^'"]+)['"]\s*\)/g;
+export const SURFACE_UNIT = "(surface)";
+
+const innerSources = (dir) => {
+    let entries;
+    try {
+        entries = readdirSync(dir, { withFileTypes: true }).sort((left, right) => left.name.localeCompare(right.name));
+    } catch {
+        return [];
+    }
+    return entries.flatMap((entry) => {
+        if (entry.name === `node_modules` || entry.name === `dist` || entry.name.startsWith(`.`)) {
+            return [];
+        }
+        const path = join(dir, entry.name);
+        if (entry.isDirectory()) {
+            return innerSources(path);
+        }
+        return entry.isFile() && INNER_SOURCE.test(entry.name) && !INNER_SKIP.test(entry.name) ? [path] : [];
+    });
+};
+
+/* A relative specifier to the file it names: `.js` written for a `.ts`, an extensionless path, or a folder's index. */
+const resolveSource = (from, specifier) => {
+    const base = resolve(join(from, `..`), specifier.replace(/\.js$/, ``));
+    for (const candidate of [base, `${base}.ts`, `${base}.tsx`, `${base}.vue`, `${base}.mts`, join(base, `index.ts`)]) {
+        try {
+            if (statSync(candidate).isFile()) {
+                return candidate;
+            }
+        } catch {
+            // Not this spelling; try the next.
+        }
+    }
+    return undefined;
+};
+
+/* The npm name an import specifier starts with: `@scope/name` or `name`. */
+const packageNameOf = (specifier) => {
+    const parts = specifier.split(`/`);
+    return specifier.startsWith(`@`) ? parts.slice(0, 2).join(`/`) : parts[0];
+};
+
+const byCount = (left, right) => right[2] - left[2] || left[0].localeCompare(right[0]) || left[1].localeCompare(right[1]);
+
+/**
+ * `dir`'s inner graph, or undefined when it declares no layers. `dirOfName` maps an npm name to the documented package
+ * dir it is. Imports and package edges are `[from, to, count]` triples: as objects, the daemon's thousand-odd edges
+ * alone were the bulk of the index.
+ */
+export const insideOf = (repoRoot, dir, dirOfName) => {
+    const packageRoot = join(repoRoot, dir);
+    const layers = readJson(join(packageRoot, LAYERS_TAIL));
+    if (layers === undefined || layers === null || !Array.isArray(layers.layers)) {
+        return undefined;
+    }
+    const src = join(packageRoot, typeof layers.root === `string` ? layers.root : `src`);
+    const shelves = new Set(Array.isArray(layers.shelves) ? layers.shelves : []);
+    // A file straight under the root is the surface; under a shelf, each subdirectory is a unit; else its top directory.
+    const unitOf = (file) => {
+        const parts = relative(src, file).split(sep);
+        if (parts.length === 1) {
+            return SURFACE_UNIT;
+        }
+        return shelves.has(parts[0]) && parts.length > 2 ? `${parts[0]}/${parts[1]}` : parts[0];
+    };
+    const layerOfUnit = new Map();
+    for (const layer of layers.layers) {
+        for (const unit of Array.isArray(layer?.units) ? layer.units : []) {
+            layerOfUnit.set(unit, layer.name);
+        }
+    }
+    const layerOf = (unit) => (unit === SURFACE_UNIT ? `surface` : (layerOfUnit.get(unit) ?? layerOfUnit.get(unit.split(`/`)[0]) ?? `(none)`));
+
+    const units = new Map();
+    const imports = new Map();
+    const outward = new Map();
+    const entered = new Map();
+    const bump = (map, key) => map.set(key, (map.get(key) ?? 0) + 1);
+    for (const file of innerSources(src)) {
+        const unit = unitOf(file);
+        const text = readText(file) ?? ``;
+        const measured = units.get(unit) ?? { id: unit, layer: layerOf(unit), loc: 0, files: 0 };
+        measured.loc += text.split(`\n`).length;
+        measured.files += 1;
+        units.set(unit, measured);
+        for (const match of text.matchAll(INNER_IMPORT)) {
+            // A type-only import is no coupling at run time, which is what the checks hold the layers to.
+            if (match[2] !== undefined) {
+                continue;
+            }
+            const specifier = match[3] ?? match[4];
+            if (specifier.startsWith(`.`)) {
+                const target = resolveSource(file, specifier);
+                if (target === undefined || !target.startsWith(`${src}${sep}`)) {
+                    continue;
+                }
+                const to = unitOf(target);
+                if (to === unit) {
+                    continue;
+                }
+                bump(imports, `${unit}\u0000${to}`);
+                bump(entered, relative(packageRoot, target).split(sep).join(`/`));
+                continue;
+            }
+            const to = dirOfName.get(packageNameOf(specifier));
+            if (to !== undefined && to !== dir) {
+                bump(outward, `${unit}\u0000${to}`);
+            }
+        }
+    }
+    const triples = (map) =>
+        [...map]
+            .map(([key, count]) => [...key.split(`\u0000`), count])
+            .sort(byCount);
+    return {
+        layers: layers.layers.flatMap((layer) =>
+            typeof layer?.name === `string` ? [{ name: layer.name, about: typeof layer.about === `string` ? layer.about : `` }] : [],
+        ),
+        units: [...units.values()]
+            .sort((left, right) => right.loc - left.loc || left.id.localeCompare(right.id))
+            .map((unit) => ({
+                ...unit,
+                entries: [...entered]
+                    .filter(([file]) => unitOf(join(packageRoot, file)) === unit.id)
+                    .sort((left, right) => right[1] - left[1] || left[0].localeCompare(right[0]))
+                    .slice(0, UNIT_ENTRIES)
+                    .map(([file, count]) => ({ file, count })),
+            })),
+        imports: triples(imports),
+        packages: triples(outward),
+    };
 };
 
 // The last commit that touched a path. A real commit rather than a tree hash, so a reader can look it up — and
@@ -402,6 +718,8 @@ const validateDocs = (root, repo, from) => {
     for (const dir of packages.filter((candidate) => candidate !== `` && !documented.includes(candidate))) {
         problems.push(`${dir} has no README.md — every package is documented by its own`);
     }
+    // Optional, but sealed when it is there: nothing from the network, and inside the size budget.
+    problems.push(...pageProblems(root, join(base, REPO_HTML_TAIL)));
     return problems;
 };
 
@@ -414,9 +732,13 @@ const checkDocs = (root, repo, from) => {
     const componentOf = (dir) =>
         (Array.isArray(repoDoc?.components) ? repoDoc.components : []).find((component) => (component.packages ?? []).includes(dir))?.id;
 
+    // Each documented package by its npm name, for the imports a package's inside makes of another.
+    const manifests = new Map(documented.map((dir) => [dir, readJson(join(repoRoot, dir, `package.json`))]));
+    const dirOfName = new Map([...manifests].flatMap(([dir, manifest]) => (typeof manifest?.name === `string` ? [[manifest.name, dir]] : [])));
+
     const entries = documented.map((dir) => {
         const markdown = readText(pagePath(root, repo, dir, from)) ?? ``;
-        const manifest = readJson(join(repoRoot, dir, `package.json`));
+        const manifest = manifests.get(dir);
         const nested = packages.filter((other) => other !== dir && other.startsWith(`${dir}/`));
         const gone = !existsSync(join(repoRoot, dir));
         const { files, loc, hasTests } = gone ? { files: 0, loc: 0, hasTests: false } : measure(repoRoot, dir, nested);
@@ -446,6 +768,7 @@ const checkDocs = (root, repo, from) => {
             stale: reason !== undefined,
             reason,
             behind,
+            ...(gone ? {} : { inside: insideOf(repoRoot, dir, dirOfName) }),
         };
     });
 
@@ -456,6 +779,7 @@ const checkDocs = (root, repo, from) => {
         edges: dependencyEdges(repoRoot, packages),
         orphans: documented.filter((dir) => !existsSync(join(repoRoot, dir))),
         undocumented: packages.filter((dir) => dir !== `` && !documented.includes(dir)),
+        topics: topicsOf(repoRoot, documented),
     };
     return index;
 };
@@ -531,8 +855,10 @@ const USAGE = `intentic-docs — facts, validation and staleness for architectur
           Defaults to published, and to staging inside a generation run's own conversation.
   --write check only: rewrite index.json in place. Without it, the index goes to stdout.
 
-A package's page is its own README.md. Only the map (repo.json, repo.md) and the generated index.json live under
-${DOCS_DIR}/.
+A package's page is its own README.md. Only the map (repo.json, repo.md, optionally repo.html) and the generated
+index.json live under ${DOCS_DIR}/. \`check\` also indexes the topic pages beside them and, for a package with a
+layers.json, the graph of its units; \`validate\` and \`check\` refuse a repo.html that loads anything from outside
+itself or is past ${REPO_HTML_MAX_BYTES / 1024} KB.
 `;
 
 const TREES = new Set([`staging`, `published`]);
@@ -583,9 +909,18 @@ const main = (argv, { cwd = process.cwd(), env = process.env } = {}) => {
             return 1;
         }
         const index = checkDocs(root, repo, from);
+        // The index is facts and is written whatever the page says; a page the frame would refuse still fails the run.
+        const pageIssues = pageProblems(root, join(mapBase(root, repo, from), REPO_HTML_TAIL));
+        const refuse = () => {
+            if (pageIssues.length === 0) {
+                return 0;
+            }
+            process.stderr.write(`${pageIssues.map((problem) => `- ${problem}`).join(`\n`)}\n(${label})\n`);
+            return 1;
+        };
         if (!write) {
             process.stdout.write(canonical(index));
-            return 0;
+            return refuse();
         }
         /* An empty discovery result is rejected instead of writing an empty index. */
         if (index.entries.length === 0 && index.undocumented.length === 0 && index.orphans.length === 0) {
@@ -599,10 +934,12 @@ const main = (argv, { cwd = process.cwd(), env = process.env } = {}) => {
         mkdirSync(base, { recursive: true });
         writeFileSync(join(base, `index.json`), canonical(index));
         const stale = index.entries.filter((entry) => entry.stale).length;
+        const inside = index.entries.filter((entry) => entry.inside !== undefined).length;
         process.stdout.write(
-            `${index.entries.length} documented, ${stale} stale, ${index.undocumented.length} undocumented, ${index.orphans.length} orphaned (${label})\n`,
+            `${index.entries.length} documented, ${stale} stale, ${index.undocumented.length} undocumented, ${index.orphans.length} orphaned, ` +
+                `${index.topics.length} topic page${index.topics.length === 1 ? `` : `s`}${inside > 0 ? `, ${inside} with layers measured` : ``} (${label})\n`,
         );
-        return 0;
+        return refuse();
     }
     process.stderr.write(USAGE);
     return verb === `--help` || verb === `help` ? 0 : 2;

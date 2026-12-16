@@ -13,12 +13,15 @@ export const STAGING_ROOT = `${STATE_DIR}/config/docs`;
 // No per-package sidecar: derived from the README and git; `index.json` is regenerated, never hand-authored.
 export const REPO_DOC_TAIL = "repo.json";
 export const REPO_PROSE_TAIL = "repo.md";
+// The repository's interactive page, optional: drawn first on the Overview, sealed in a frame (docsPage.ts), with
+// repo.md's prose below it.
+export const REPO_HTML_TAIL = "repo.html";
 export const INDEX_TAIL = "index.json";
 export const README_TAIL = "README.md";
 export const packagePageTail = (dir: string): string => `${dir}/${README_TAIL}`;
 
-// The map's three tails; everything else is a package page, which decides where publishing lands.
-const MAP_TAILS: ReadonlySet<string> = new Set([REPO_DOC_TAIL, REPO_PROSE_TAIL, INDEX_TAIL]);
+// The map's tails; everything else is a package page, which decides where publishing lands.
+const MAP_TAILS: ReadonlySet<string> = new Set([REPO_DOC_TAIL, REPO_PROSE_TAIL, REPO_HTML_TAIL, INDEX_TAIL]);
 
 // Tail to where it lives in the repository; the one place the two-destination layout is expressed.
 export const publishedTail = (tail: string): string => (MAP_TAILS.has(tail) ? `${DOCS_DIR}/${tail}` : tail);

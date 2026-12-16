@@ -12,6 +12,7 @@ import {
     publishedPath,
     README_TAIL,
     REPO_DOC_TAIL,
+    REPO_HTML_TAIL,
     REPO_PROSE_TAIL,
     runIdAt,
     runPrefix,
@@ -60,6 +61,10 @@ describe(`the two document trees`, () => {
         expect(publishedPath(`intentic`, REPO_DOC_TAIL)).toBe(`intentic/docs/architecture/repo.json`);
         expect(publishedPath(`intentic`, REPO_PROSE_TAIL)).toBe(`intentic/docs/architecture/repo.md`);
         expect(publishedPath(`intentic`, INDEX_TAIL)).toBe(`intentic/docs/architecture/index.json`);
+        // The interactive page is the map's, not a package's: a tail at the staging root, published beside repo.md.
+        expect(publishedPath(`intentic`, REPO_HTML_TAIL)).toBe(`intentic/docs/architecture/repo.html`);
+        expect(stagingPath(`intentic`, REPO_HTML_TAIL)).toBe(`.intentic/config/docs/intentic/repo.html`);
+        expect(publishedPath(``, REPO_HTML_TAIL)).toBe(`docs/architecture/repo.html`);
     });
 
     it(`mirrors staged tails so publishing is a copy, never a translation`, () => {
@@ -96,6 +101,10 @@ describe(`holdsDraft`, () => {
 
     it(`counts the map`, () => {
         expect(holdsDraft([INDEX_TAIL, REPO_DOC_TAIL, REPO_PROSE_TAIL])).toBe(true);
+    });
+
+    it(`counts an interactive page alone`, () => {
+        expect(holdsDraft([INDEX_TAIL, REPO_HTML_TAIL])).toBe(true);
     });
 
     it(`counts a run that is still writing`, () => {
@@ -156,6 +165,11 @@ describe(`bin/intentic-docs constants`, () => {
     // The tool's detection and the browser's page read both key off this filename; disagreement reads as no docs.
     it(`declares the same page filename as paths.ts`, () => {
         expect(declared(`README_TAIL`)).toBe(README_TAIL);
+    });
+
+    // `validate` lints the interactive page by this name; a different one would leave the page the view draws unchecked.
+    it(`declares the same interactive page filename as paths.ts`, () => {
+        expect(declared(`REPO_HTML_TAIL`)).toBe(REPO_HTML_TAIL);
     });
 
     // The tool defaults to the draft tree only inside a run's own conversation, which it knows by this id prefix.

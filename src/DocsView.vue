@@ -23,6 +23,8 @@ import { computed, ref, watch } from "vue";
 import { dismissFanOutFailure, fanOutFailures } from "./advance.js";
 import { acknowledgeStaged } from "./attention.js";
 import { documentAt, refreshDocumentPresence } from "./docPresence.js";
+import DocFrame from "./DocFrame.vue";
+import { readViewState } from "./docsPage.js";
 import DocsNav from "./DocsNav.vue";
 import DocPage from "./DocPage.vue";
 import DocSkeleton from "./DocSkeleton.vue";
@@ -52,6 +54,10 @@ const repo = computed(() => pinned ?? query.value[`repo`] ?? openingRepo(repos.v
 const label = computed(() => (repo.value === `` ? `the workspace root` : repo.value));
 // undefined ⇒ the repository's own overview page.
 const page = computed(() => query.value[`doc`]);
+// The Overview's interactive page's own view state (`setState`), kept as JSON under one key so a focused map is a link
+// and a reload or Back lands on it again.
+const VIEW_KEY = `view`;
+const viewState = computed(() => readViewState(query.value[VIEW_KEY]));
 
 // Remembers only an explicit repo choice from the URL, never a fallback, which would freeze the first guess.
 watch(
@@ -71,10 +77,20 @@ if (pinned === undefined && remembered.value === undefined) {
 }
 
 // Pushed, not replaced, so Back undoes moving to another document; selecting the overview drops the key rather than
-// writing an empty one.
-const openPage = (dir: string | undefined): void => api.route.setQuery({ doc: dir }, { push: true });
+// writing an empty one. The interactive page's state goes too: it is the Overview's, and Back brings it back with the
+// entry that held it.
+const openPage = (dir: string | undefined): void => api.route.setQuery({ doc: dir, [VIEW_KEY]: undefined }, { push: true });
 // Replaced (not pushed), and clears the page: a document path only makes sense within its own repo.
-const chooseRepo = (next: string): void => api.route.setQuery({ repo: next, doc: undefined });
+const chooseRepo = (next: string): void => api.route.setQuery({ repo: next, doc: undefined, [VIEW_KEY]: undefined });
+// Replaced, never pushed: the page's every click is not a step Back should walk through.
+const keepViewState = (text: string | undefined): void => {
+    if (text !== query.value[VIEW_KEY]) {
+        api.route.setQuery({ [VIEW_KEY]: text });
+    }
+};
+// A file the page names, opened in the Workspace: the Documentation view shows no topic pages, and the page's anchors
+// are files.
+const openRepoFile = (path: string): void => api.navigate(`/workspace/${underRepo(repo.value, path)}`);
 
 const source = ref<DocSource>(`published`);
 const SOURCES = [
@@ -285,7 +301,7 @@ const agentLink = (id: string) => appLink(api.href(`/agents/${id}`), () => api.c
 
             <!-- An invitation, not an error: no documents yet is the ordinary starting point, generated from here. -->
             <div
-                v-else-if="set?.repoDoc === undefined && set?.prose === undefined"
+                v-else-if="set?.repoDoc === undefined && set?.prose === undefined && set?.html === undefined"
                 v-skeleton-source="`documentation.page:${docPath}`"
                 :class="ui.emptyState()"
             >
@@ -307,7 +323,22 @@ const agentLink = (id: string) => appLink(api.href(`/agents/${id}`), () => api.c
                     :provenance="set?.repoDoc?.provenance"
                     :repo="repo"
                     :staleness="undefined"
-                />
+                >
+                    <template v-if="set?.html !== undefined" #lead>
+                        <DocFrame
+                            :html="set.html"
+                            :repo="repo"
+                            :repo-doc="set.repoDoc"
+                            :index="set.index"
+                            :state="viewState"
+                            :memo="`${source}:${repo}`"
+                            @open-doc="openPage"
+                            @open-overview="openPage(undefined)"
+                            @open-file="openRepoFile"
+                            @state="keepViewState"
+                        />
+                    </template>
+                </DocPage>
                 <DocPage
                     v-else
                     :key="page"

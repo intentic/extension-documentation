@@ -122,6 +122,73 @@ describe(`parseDocIndex`, () => {
     it(`answers an empty edge list rather than undefined, so a figure can always iterate it`, () => {
         expect(parseDocIndex(JSON.stringify({ repo: `r` }))?.edges).toEqual([]);
     });
+
+    // An index written before topics and insides were measured is still a whole index.
+    it(`keeps an index that predates topics and insides valid`, () => {
+        const index = parseDocIndex(JSON.stringify({ repo: `r`, entries: [{ dir: `a` }] }));
+        expect(index?.topics).toEqual([]);
+        expect(index?.entries[0]?.inside).toBeUndefined();
+    });
+
+    it(`reads the topic pages, dropping a mention that is not one`, () => {
+        const index = parseDocIndex(
+            JSON.stringify({
+                repo: `r`,
+                topics: [
+                    {
+                        file: `topology.md`,
+                        title: `Topology`,
+                        oneLiner: `Where each part runs.`,
+                        packages: [{ dir: `_editor/web`, mentions: 4 }, { dir: `_x`, mentions: 0 }, { dir: ``, mentions: 2 }, { mentions: 1 }, `junk`],
+                    },
+                    { file: `untitled.md` },
+                    { title: `No file` },
+                    7,
+                ],
+            }),
+        );
+        expect(index?.topics).toEqual([
+            { file: `topology.md`, title: `Topology`, oneLiner: `Where each part runs.`, packages: [{ dir: `_editor/web`, mentions: 4 }] },
+            { file: `untitled.md`, title: `untitled`, oneLiner: ``, packages: [] },
+        ]);
+    });
+
+    it(`reads a package's inside, a malformed part costing only itself`, () => {
+        const inside = parseDocIndex(
+            JSON.stringify({
+                repo: `r`,
+                entries: [
+                    {
+                        dir: `_sandbox/sandbox`,
+                        inside: {
+                            layers: [{ name: `foundation`, about: `storage and ports` }, { name: `host` }, { about: `nameless` }],
+                            units: [
+                                { id: `store`, layer: `foundation`, loc: 120.6, files: 3, entries: [{ file: `src/store/db.ts`, count: 5 }, { file: `x` }] },
+                                { id: `(surface)` },
+                                { layer: `host` },
+                            ],
+                            imports: [[`agent`, `store`, 7], [`agent`, `store`], [`a`, ``, 1], [`b`, `c`, -1], `junk`],
+                            packages: [[`agent`, `_shared/sandbox-contract`, 12]],
+                        },
+                    },
+                    { dir: `_shared/x`, inside: `not an object` },
+                ],
+            }),
+        )?.entries;
+        expect(inside?.[0]?.inside).toEqual({
+            layers: [
+                { name: `foundation`, about: `storage and ports` },
+                { name: `host`, about: `` },
+            ],
+            units: [
+                { id: `store`, layer: `foundation`, loc: 120, files: 3, entries: [{ file: `src/store/db.ts`, count: 5 }] },
+                { id: `(surface)`, layer: `(none)`, loc: 0, files: 0, entries: [] },
+            ],
+            imports: [[`agent`, `store`, 7]],
+            packages: [[`agent`, `_shared/sandbox-contract`, 12]],
+        });
+        expect(inside?.[1]?.inside).toBeUndefined();
+    });
 });
 
 describe(`componentOfPackage`, () => {

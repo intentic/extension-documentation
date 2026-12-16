@@ -1,7 +1,7 @@
 <!-- A document page renders Markdown, workspace anchors, and staleness. -->
 <script setup lang="ts">
 import { appLink, ui, Icon, Markdown, StatusBadge, timeAgo } from "@intentic/extension-ui";
-import { computed } from "vue";
+import { computed, useSlots } from "vue";
 import type { DocAnchor, DocIndexEntry, DocProvenance } from "./docModel.js";
 import { host } from "./host.js";
 
@@ -25,6 +25,9 @@ const anchorLink = (anchor: DocAnchor) => {
     return appLink(host().href(path), () => host().navigate(path));
 };
 
+// A page that leads with something of its own (the Overview's interactive page) is not a page without prose.
+const slots = useSlots();
+
 // writtenAt and rev come from provenance when present, else from the index's record of the README's last-touch commit.
 const writtenAt = computed((): number => provenance?.generatedAt ?? staleness?.updatedAt ?? 0);
 const rev = computed((): string => provenance?.sourceRev ?? staleness?.readmeRev ?? ``);
@@ -39,11 +42,15 @@ const rev = computed((): string => provenance?.sourceRev ?? staleness?.readmeRev
             May be out of date: {{ staleness.reason }}.
         </p>
 
+        <!-- What the surface leads with, at the column's full width rather than the prose measure: the Overview's
+             interactive page (DocFrame), with repo.md's prose following it. -->
+        <slot name="lead" />
+
         <!-- Figures come from `intentic-docs check`'s computed index, not authored by hand. -->
         <Markdown v-if="figures !== undefined && figures !== ``" :source="figures" style="--prose-measure: 76ch" />
 
         <Markdown v-if="prose !== undefined" :source="prose" style="--prose-measure: 76ch" />
-        <p v-else class="text-sm text-muted">This page has no prose yet.</p>
+        <p v-else-if="slots[`lead`] === undefined" class="text-sm text-muted">This page has no prose yet.</p>
 
         <section v-if="anchors.length > 0" class="flex flex-col gap-0.5">
             <h2 :class="ui.sectionLabel(`mb-1 text-2xs`)">Where to start reading</h2>
