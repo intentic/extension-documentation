@@ -8,6 +8,7 @@ import {
     Icon,
     Modal,
     Notice,
+    type NoticeModel,
     PageAction,
     type PickerOption,
     RepoPicker,
@@ -19,6 +20,7 @@ import {
     vSkeletonSource,
 } from "@intentic/extension-ui";
 import { computed, ref, watch } from "vue";
+import { dismissFanOutFailure, fanOutFailures } from "./advance.js";
 import { acknowledgeStaged } from "./attention.js";
 import { documentAt, refreshDocumentPresence } from "./docPresence.js";
 import DocsNav from "./DocsNav.vue";
@@ -30,8 +32,8 @@ import { host } from "./host.js";
 import { underRepo } from "./paths.js";
 import { openingRepo, rememberRepo, rememberedRepo } from "./repoChoice.js";
 import { useDocs, type DocSource } from "./useDocs.js";
-import { usePublish, type Preflight } from "./usePublish.js";
-import { useRuns } from "./useRuns.js";
+import { dismissPublishFailure, publishFailures, publishing, usePublish, type Preflight } from "./usePublish.js";
+import { dismissGenerateFailure, generateFailures, generating, useRuns } from "./useRuns.js";
 
 // Bound by the host for a `directory` activation; absent for the rail's singleton, which picks its own.
 const { repo: pinned } = defineProps<{ repo?: string }>();
@@ -90,7 +92,10 @@ const loading = computed(() => isLoading.value || packageQuery.isLoading.value);
 const docPath = computed(() => (page.value === undefined ? repo.value : underRepo(repo.value, page.value)));
 // Drawn only once the wait has earned it, keyed on the document being read.
 const outline = useLoadingReveal(loading, docPath);
-const { rows, start, advance, stop } = useRuns(repo);
+// The rows drawn here, Generate and Stop. Carrying a run from its map into the fan-out is not this view's: advance.ts
+// does it for every repository from activation, so it goes on when the picker moves to another repository or the view
+// closes.
+const { rows, start, stop } = useRuns(repo);
 const { preflight, publish, discard } = usePublish();
 
 // Switches to staged once per repo per new draft, not per `hasStaged` change, so publish can't pull it back.
@@ -117,36 +122,63 @@ const index = computed(() => set.value?.index);
 const entries = computed(() => index.value?.entries ?? []);
 const activeRun = computed(() => rows.value.find((row) => row.running));
 
-// advance() is idempotent and safe on any fleet/draft change; carries a run from its map phase into the fan-out.
-watch(
-    () => [rows.value.map((row) => `${row.manifest.runId}:${row.mapDone}:${row.done}`).join(`|`)],
-    () => void advance(),
-);
-
 const generateOpen = ref(false);
 const publishState = ref<Preflight | undefined>(undefined);
-const publishing = ref(false);
+// Both read from module state (useRuns, usePublish), so a view opened mid-start or mid-publish sees it still going.
+const generatingHere = computed(() => generating.value.has(repo.value));
+const publishingHere = computed(() => publishing.value.has(repo.value));
+
+// What went wrong with this repository's last Generate, publish or fan-out, kept in module state, so it is shown
+// whenever this view is, not only if it happened to be open when it happened.
+interface Failure {
+    readonly key: string;
+    readonly notice: NoticeModel;
+    readonly dismiss: () => void;
+}
+const failures = computed<readonly Failure[]>(() => {
+    const at = repo.value;
+    const newest = rows.value[0]?.manifest.runId;
+    const generated = generateFailures.value[at];
+    const published = publishFailures.value[at];
+    const fannedOut = newest === undefined ? undefined : fanOutFailures.value[newest];
+    const found: Failure[] = [];
+    if (generated !== undefined) {
+        found.push({ key: `generate`, notice: { tone: `danger`, title: `Generating did not start.`, detail: generated }, dismiss: () => dismissGenerateFailure(at) });
+    }
+    if (published !== undefined) {
+        const title = `Publishing did not finish. The draft is kept, so you can publish it again.`;
+        found.push({ key: `publish`, notice: { tone: `danger`, title, detail: published }, dismiss: () => dismissPublishFailure(at) });
+    }
+    if (newest !== undefined && fannedOut !== undefined) {
+        const title = `Not every package's agent could start. The missing ones are tried again by themselves.`;
+        found.push({ key: `fan-out`, notice: { tone: `warning`, title, detail: fannedOut }, dismiss: () => dismissFanOutFailure(newest) });
+    }
+    return found;
+});
 
 const openPublish = async (): Promise<void> => {
     publishState.value = await preflight(repo.value);
 };
+// The dialog is this view's own question, closed whichever way the publish went; a failure is shown in the strips, from
+// module state, rather than inside a dialog that would not be there after leaving and coming back.
 const confirmPublish = async (): Promise<void> => {
     const state = publishState.value;
-    if (state === undefined) {
+    const at = repo.value;
+    if (state === undefined || publishingHere.value) {
         return;
     }
-    publishing.value = true;
-    try {
-        await publish(repo.value, state.tails);
-        publishState.value = undefined;
+    const published = await publish(at, state.tails);
+    publishState.value = undefined;
+    // The draft toggle belongs to the repository on screen; one switched to mid-publish keeps its own.
+    if (published && repo.value === at) {
         source.value = `published`;
         offered.value = undefined;
         refresh();
-    } finally {
-        publishing.value = false;
     }
 };
 
+// start() never rejects and refuses a second press for the same repository while the first is still opening its map;
+// a failure lands in `failures` above.
 const onStart = (dirs: readonly string[], pick: AgentRunChoice | undefined): void => {
     void start({
         repo: repo.value,
@@ -170,10 +202,12 @@ const agentLink = (id: string) => appLink(api.href(`/agents/${id}`), () => api.c
             <!-- No "All repositories": a document is always one repository's. Remembering is repoChoice's, not the picker's. -->
             <RepoPicker v-if="pinned === undefined" :model-value="repo" :repos="repoOptions" @update:model-value="(next) => next !== undefined && chooseRepo(next)" />
             <SegmentedControl v-if="hasStaged" v-model="source" :options="SOURCES" />
-            <PageAction icon="sparkles" label="Generate" primary @click="generateOpen = true" />
+            <PageAction icon="sparkles" label="Generate" primary :disabled="generatingHere" @click="generateOpen = true" />
         </template>
 
         <template #strips>
+            <Notice v-for="failure in failures" :key="failure.key" :of="failure.notice" size="sm" dismiss-label="Dismiss" @dismiss="failure.dismiss" />
+
             <!-- The run strip's progress is read off documents on disk, not a counter. -->
             <div v-if="activeRun !== undefined" class="flex items-center gap-3 rounded-lg bg-content/4 px-3 py-2 text-xs">
                 <Icon name="spinner" spin class="shrink-0 text-link" />
@@ -201,8 +235,15 @@ const agentLink = (id: string) => appLink(api.href(`/agents/${id}`), () => api.c
                 <Icon name="file-edit" class="shrink-0 text-link" />
                 <span class="text-content">This is a draft. Nothing is in the repository until you publish it.</span>
                 <div class="ml-auto flex items-center gap-2">
-                    <Button size="small" severity="secondary" text label="Discard" @click="discard(repo).then(() => (source = `published`))" />
-                    <Button size="small" :label="`Publish to ${label}`" @click="openPublish" />
+                    <Button
+                        size="small"
+                        severity="secondary"
+                        text
+                        label="Discard"
+                        :disabled="publishingHere"
+                        @click="discard(repo).then(() => (source = `published`))"
+                    />
+                    <Button size="small" :label="publishingHere ? `Publishing…` : `Publish to ${label}`" :disabled="publishingHere" @click="openPublish" />
                 </div>
             </div>
         </template>
@@ -253,7 +294,7 @@ const agentLink = (id: string) => appLink(api.href(`/agents/${id}`), () => api.c
                     One agent will map the repository: its components, its vocabulary, what to read first, and then a further agent documents each
                     package. You review the result before anything is committed.
                 </p>
-                <Button size="small" label="Generate documentation" class="mt-3" @click="generateOpen = true" />
+                <Button size="small" label="Generate documentation" class="mt-3" :disabled="generatingHere" @click="generateOpen = true" />
             </div>
 
             <!-- The box around it stays put across pages, so the imprint has an element of its own, not a component's root. -->
@@ -288,7 +329,7 @@ const agentLink = (id: string) => appLink(api.href(`/agents/${id}`), () => api.c
         />
 
         <!-- Confirmation names the file count and flags that anything already staged here rides along with the commit. -->
-        <Modal :open="publishState !== undefined" size="sm" :header="`Publish to ${label}`" @update:open="!publishing && (publishState = undefined)">
+        <Modal :open="publishState !== undefined" size="sm" :header="`Publish to ${label}`" @update:open="!publishingHere && (publishState = undefined)">
             <!-- Guarded: the box keeps drawing through its closing fade, after the preflight it describes is gone. -->
             <div v-if="publishState !== undefined" class="flex flex-col gap-4">
                 <!-- `text-sm` spelled out: a host before the dialog redesign gives the body no reading size of its own. -->
@@ -307,8 +348,8 @@ const agentLink = (id: string) => appLink(api.href(`/agents/${id}`), () => api.c
                 </Notice>
             </div>
             <template #footer>
-                <Button severity="secondary" text label="Cancel" :disabled="publishing" @click="publishState = undefined" />
-                <Button :label="publishing ? `Publishing…` : `Publish`" :disabled="publishing" @click="confirmPublish" />
+                <Button severity="secondary" text label="Cancel" :disabled="publishingHere" @click="publishState = undefined" />
+                <Button :label="publishingHere ? `Publishing…` : `Publish`" :disabled="publishingHere" @click="confirmPublish" />
             </template>
         </Modal>
     </SplitView>

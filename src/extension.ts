@@ -1,4 +1,5 @@
 import type { ExtensionContext, IntenticApi } from "@intentic/extension-api";
+import { startRunAdvancer } from "./advance.js";
 import { documentationBadge, startDocumentationAttention } from "./attention.js";
 import { documentAt, startDocumentPresence } from "./docPresence.js";
 import { bindHost } from "./host.js";
@@ -9,6 +10,8 @@ export const activate = (api: IntenticApi, context: ExtensionContext): void => {
     bindHost(api);
     // Before the registrations, so the tile can badge on its first render rather than a minute later.
     context.subscriptions.push(startDocumentationAttention());
+    // Carries every run from its map into its fan-out for as long as the window is open, whichever view is on screen.
+    context.subscriptions.push(startRunAdvancer());
 
     context.subscriptions.push(
         api.views.register({

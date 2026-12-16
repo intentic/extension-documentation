@@ -84,9 +84,15 @@ Every agent of a generation runs as the **Documentation runs** job the manifest 
 `documentation-run`, suggested Medium), which the owner puts on a model setup in Sandbox ▸ Agent ▸ Models; the
 sandbox's own table held it until 2026-11-26, under the same id.
 
-Advancing between the phases is **idempotent and derived**: a package's agent starts only when there is neither a
-fleet entry for its (derived) conversation id nor a staged page for it. Closing the browser mid-run does not
-orphan it, and nothing is ever started twice.
+Advancing between the phases is **idempotent and derived**, and it is not the view's job. [src/advance.ts](src/advance.ts)
+runs from activation in every open window and carries the newest run of every repository into its fan-out, whichever
+repository the picker shows and whether or not Documentation is open. A package's agent starts only when there is
+neither a fleet entry for its (derived) conversation id nor a staged page for it, checked again under a per-run lock
+that every window of one browser shares, so two windows woken by the same change open each package once. The lock
+does not reach a second machine: two browsers advancing the same run in the same second can still both open a
+package. Closing every window mid-run pauses the run, and the next window to open picks it up where it stopped, for a
+day after the run began; an older run stays where it stopped, so a package whose agent ended without a page and was
+archived is not opened again on every wake.
 
 ## Rot is detected, not assumed
 
@@ -175,7 +181,8 @@ the prose two sets of padding for it.
 - [src/docModel.ts](src/docModel.ts): the map's types and the derived index's, and their total parsers
 - [src/figures.ts](src/figures.ts): every figure nobody writes, built from the index
 - [src/brief.ts](src/brief.ts): the two briefs; where documentation quality actually lives
-- [src/useRuns.ts](src/useRuns.ts): map-first orchestration and the derived, idempotent advance
+- [src/useRuns.ts](src/useRuns.ts): a run's rows on screen, Generate (one at a time per repository) and Stop
+- [src/advance.ts](src/advance.ts): the derived, idempotent advance from map to fan-out, run from activation
 - [src/usePublish.ts](src/usePublish.ts): write → stage → commit, and the index caveat it cannot rule out
 - [src/docPresence.ts](src/docPresence.ts): which directories have a page, for the tree's row icon
 - [bin/intentic-docs](bin/intentic-docs): facts / validate / check, and the README parsing all three rest on
